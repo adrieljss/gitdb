@@ -53,10 +53,10 @@ Commands:
 
 Tips:
 
-- Timestamps are ISO-8601 UTC: YYYY-MM-DDTHH:MM:SSZ (e.g., 2024-03-01T12:34:56Z).
+- Timestamps are **strictly** in ISO-8601 UTC: YYYY-MM-DDTHH:MM:SSZ (e.g., 2024-03-01T12:34:56Z).
 - Strings can be quoted using "..." with escapes (\n, \t, \", \\).
-- Commit often; commits are cheap and enable easy time travel.
-- Use scan for prefix queries (scan \<prefix\>); match uses regex and traverses all nodes, so prefer it only when needed. Use match .\* to display all keys.
+- **Commit often,** commits are cheap and enable easy time travel.
+- **Use scan for prefix queries (scan \<prefix\>),** match uses regex and traverses all nodes, so prefer it only when needed. Use match .\* to display all keys.
 
 Example session:
 
@@ -67,6 +67,9 @@ put "user:2" "bob"
 commit create "add users"
 scan "user:"              # list keys with prefix
 get "user:1"              # "alice"
+put "user:1" "newalice"   # "newalice"
+commit create "edit alice"
+get "user:1" [iso8601]    # queries user:1 data at a specific time
 match "^user:\\d+$"       # regex matching keys
 commit log                # view history
 branch create feature <HEAD_HEX>
