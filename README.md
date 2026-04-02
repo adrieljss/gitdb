@@ -56,10 +56,7 @@ Tips:
 - Timestamps are ISO-8601 UTC: YYYY-MM-DDTHH:MM:SSZ (e.g., 2024-03-01T12:34:56Z).
 - Strings can be quoted using "..." with escapes (\n, \t, \", \\).
 - Commit often; commits are cheap and enable easy time travel.
-
-Example session:
-
-- - Use scan for prefix queries (scan <prefix>); match uses regex and traverses all nodes, so prefer it only when needed. Use match .\* to display all keys.
+- Use scan for prefix queries (scan \<prefix\>); match uses regex and traverses all nodes, so prefer it only when needed. Use match .\* to display all keys.
 
 Example session:
 
