@@ -5,7 +5,7 @@
     Branch, merge, diff, and time-travel your data — built on persistent copy-on-write B-trees with Git-style commits.
   </p>
   <p>
-    <a href="#getting-started">Getting Started</a> · <a href="#repl">Try the REPL</a> · <a href="#library-usage">Use as a Library</a> · <a href="#how-it-works">How It Works</a>
+    <a href="#getting-started">Getting Started</a> · <a href="#repl">Try the REPL</a> · <a href="#library-usage">Use as a Library</a> · <a href="#how-it-works-the-fun-stuff">How It Works</a>
   </p>
 </div>
 
@@ -13,19 +13,26 @@
 
 ## Why GitDB?
 
-Traditional KV stores are destructive — a `put` overwrites, a `delete` erases. Adding a timestamp column gives you history, but GitDB gives you five things a timestamp can't:
+Traditional KV stores are destructive, a `put` overwrites, a `delete` erases.  
+GitDB allows you to **time travel through your changes** without any actions from your part.  
+Thus, making it inherently non-destructive.
 
-- **Branching** — fork your data, try a migration, merge or discard. Branching costs nothing; it's just a pointer to a B-tree root.
-- **Atomic snapshots** — a commit is one hash that captures the entire store. No partial writes, no filtering every row by time.
-- **Structural diffing** — walks only the divergent B-tree nodes, skipping shared subtrees. No full scans, and deletes are tracked.
-- **Merging with conflict detection** — two writers modify data independently, then reconcile at the key level with pluggable resolution.
-- **Storage efficiency** — unchanged data is shared across commits and branches via content-addressing. No full copies on every update.
+Internally, GitDB uses a modified BTree which will be explained on the [How It Works](#how-it-works-the-fun-stuff) section.  
+What this means is that when branching and saving a snapshot (commit) of the database, it **will cost nothing** (as opposed
+to a traditional database which you will need to copy the whole DB).
+
+### Use Cases vs. Traditional Database
+
+- **Need to test out 100 versions of a database?** - just branch it, it will cost nothing (as opposed to a traditional database, you will need to copy the db 100 times).
+- **Non-lossy rollbacks** - rollback at any timestamp, no snapshot interval needed.
+- **Query with time** - GitDB's structure allows you to query a data's state at a specific timestamp. (`commit checkout` first and then do `get(key)` or just do `get(key, timestamp)`).
+- and much more!
 
 ## Getting Started
 
 **Requirements:** CMake 3.16+ and a C++23 compiler (GCC, Clang, or MSVC).
 
-No external dependencies — SHA-256 is bundled.
+No external dependencies, SHA-256 is bundled.
 
 ```sh
 # configure
@@ -53,7 +60,7 @@ The fastest way to try GitDB. Run it and start writing data:
 
 By default it opens a repository at `.gitdb` in the current directory. Use `repo init <path>` to create one elsewhere.
 
-> **Commit early, commit often.** Commits are cheap — they're what enable time travel, branching, and diffing. Commit every time you make a change.
+> **Commit early, commit often.** Commits are cheap, they're what enable time travel, branching, and diffing. Commit every time you make a change.
 
 ### Example session
 
@@ -87,7 +94,7 @@ match "^user:\\d+$"              # regex search across all keys
 
 - Timestamps must be ISO-8601 UTC: `YYYY-MM-DDTHH:MM:SSZ`
 - Strings can be quoted with `"..."` and support escapes (`\n`, `\t`, `\"`, `\\`)
-- `scan <prefix>` is fast (seeks into the B-tree). `match <regex>` traverses all nodes — prefer `scan` when a prefix query is enough.
+- `scan <prefix>` is fast (seeks into the B-tree). `match <regex>` traverses all nodes, prefer `scan` when a prefix query is enough.
 
 ## Library Usage
 
@@ -123,7 +130,7 @@ int main() {
     });
     repo.merge("feature", "merge feature");
 
-    // time travel — read data at a previous commit
+    // time travel, read data at a previous commit
     auto snap = repo.at(h).value();
     auto old_val = snap.get("user:1");  // "alice" at that point in time
 
@@ -164,22 +171,13 @@ int main() {
 | `setConflictResolver(fn)` | Register a conflict handler         |
 | `tag(name)`               | Tag the current HEAD commit         |
 
-## How It Works
+## How It Works (The fun stuff)
 
 ### Persistent copy-on-write B-trees
 
 Every `put` creates new nodes along the path from leaf to root, producing a new root hash. Old nodes are never modified.
 
-```
-Commit C2 (main)         Commit C1
-    │                        │
-    ▼                        ▼
- [Root']                  [Root]
-  /    \                  /    \
-[A']   [B]             [A]    [B]    ← B is shared (unchanged)
- │                      │
-[new leaf]            [old leaf]     ← only the modified path is copied
-```
+![Graph Illustration](./misc/graph-illustration.png)
 
 A branch is just a pointer to a root hash. A commit is a root hash + parent pointer + metadata. Unchanged subtrees are shared automatically through content-addressing.
 
@@ -191,19 +189,19 @@ Every node, blob, and commit is stored as `SHA-256(bytes) → bytes`. This gives
 
 GitDB ensures that a crash at any point can't corrupt your data. This works through two mechanisms:
 
-**Atomic file writes.** Every write to disk goes through a `write-then-rename` pattern: data is first written to a temporary file (with a random suffix), then atomically renamed to the final path. On POSIX systems, `rename()` is guaranteed to be atomic — the file either fully appears at the new path or doesn't. This means a crash mid-write can never produce a partially-written object or ref.
+**Atomic file writes.** Every write to disk goes through a `write-then-rename` pattern: data is first written to a temporary file (with a random suffix), then atomically renamed to the final path. On POSIX systems, `rename()` is guaranteed to be atomic, the file either fully appears at the new path or doesn't. This means a crash mid-write can never produce a partially-written object or ref.
 
-**Write ordering.** During a `commit()`, objects (new B-tree nodes) are written to the store first, and the branch ref is updated last. If the process crashes after writing objects but before updating the ref, the old commit is still valid — the branch still points to its previous commit, and the orphaned objects are just harmless wasted space. The ref update is the single atomic "switch" that makes the new commit visible.
+**Write ordering.** During a `commit()`, objects (new B-tree nodes) are written to the store first, and the branch ref is updated last. If the process crashes after writing objects but before updating the ref, the old commit is still valid, the branch still points to its previous commit, and the orphaned objects are just harmless wasted space. The ref update is the single atomic "switch" that makes the new commit visible.
 
 ### Concurrency
 
 GitDB uses a **single-writer / multi-reader** locking model with `std::shared_mutex` at two levels:
 
-**Repository level.** Reads (`get`, `contains`, `scan`) acquire a shared lock — any number of readers can run concurrently. Writes (`put`, `del`, `commit`) acquire an exclusive lock, blocking all other access for the duration of the operation.
+**Repository level.** Reads (`get`, `contains`, `scan`) acquire a shared lock, any number of readers can run concurrently. Writes (`put`, `del`, `commit`) acquire an exclusive lock, blocking all other access for the duration of the operation.
 
 **Storage level.** The disk backend has its own `std::shared_mutex` to make file I/O thread-safe. Object reads take a shared lock; object writes and ref updates take an exclusive lock.
 
-Because nodes are immutable, a reader that grabbed a root hash before a write started can safely keep reading from the old tree — the writer doesn't invalidate anything, it only creates new nodes alongside the existing ones.
+Because nodes are immutable, a reader that grabbed a root hash before a write started can safely keep reading from the old tree, the writer doesn't invalidate anything, it only creates new nodes alongside the existing ones.
 
 ### On-disk layout
 
@@ -219,8 +217,7 @@ Because nodes are immutable, a reader that grabbed a root hash before a write st
 │   │   └── main
 │   └── tags/
 │       └── v1.0
-├── HEAD              # current branch
-└── config
+└── HEAD              # current branch
 ```
 
 ### Complexity
@@ -301,4 +298,4 @@ gitdb/
 
 ## License
 
-MIT — see [LICENSE](./LICENSE)
+MIT, see [LICENSE](./LICENSE)
