@@ -37,6 +37,7 @@ add_library(gitdb
     src/diff.cpp
     src/merge.cpp
     src/repository.cpp
+    src/garbage_collector.cpp
     src/detail/sha256.cpp
     src/storage/disk.cpp
     src/storage/memory.cpp
@@ -105,6 +106,7 @@ if(GITDB_BUILD_TESTS)
         tests/test_node.cpp
         tests/test_repository.cpp
         tests/test_storage.cpp
+        tests/test_gc.cpp
     )
 
     add_executable(gitdb_tests ${GITDB_TEST_SOURCES})

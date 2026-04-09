@@ -83,3 +83,9 @@ $RECYCLE.BIN/
 
 # End of https://www.toptal.com/developers/gitignore/api/c++,cmake,windows
 .gitdb
+
+# Benchmarks
+benchmarks/.gitdb/*
+benchmarks/benchmarks*
+benchmarks/tmp*
+benchmarks/.env

@@ -11,6 +11,13 @@
 
 ---
 
+<p align="center">
+  <img src="misc/bench_branch_size.png" alt="Branch and Size Benchmarks" />
+</p>
+<p align="center">
+  <img src="misc/bench_throughput_latency.png" alt="Throughput and Latency Benchmarks" />
+</p>
+
 ## Why GitDB?
 
 Traditional KV stores are destructive, a `put` overwrites, a `delete` erases.  
@@ -88,6 +95,7 @@ merge theirs feature "merge"     # merge feature into main
 
 commit log                       # view full history
 match "^user:\\d+$"              # regex search across all keys
+repo gc                          # reclaim unreferenced objects
 ```
 
 ### Tips
@@ -195,13 +203,31 @@ GitDB ensures that a crash at any point can't corrupt your data. This works thro
 
 ### Concurrency
 
-GitDB uses a **single-writer / multi-reader** locking model with `std::shared_mutex` at two levels:
+GitDB uses a **single-writer / multi-reader** locking model with `std::shared_mutex` at two levels, plus an I/O staging layer optimized for commits:
 
 **Repository level.** Reads (`get`, `contains`, `scan`) acquire a shared lock, any number of readers can run concurrently. Writes (`put`, `del`, `commit`) acquire an exclusive lock, blocking all other access for the duration of the operation.
 
-**Storage level.** The disk backend has its own `std::shared_mutex` to make file I/O thread-safe. Object reads take a shared lock; object writes and ref updates take an exclusive lock.
+**Storage level.** The disk backend has its own `std::shared_mutex` to make file I/O thread-safe. Object reads take a shared lock; object writes and ref updates take an exclusive lock. Mutations first go to an in‑memory staging area; on `commit()` only the objects reachable from the new B-tree root are persisted (“reachable‑only flush”).
 
 Because nodes are immutable, a reader that grabbed a root hash before a write started can safely keep reading from the old tree, the writer doesn't invalidate anything, it only creates new nodes alongside the existing ones.
+
+### Maintenance: Garbage Collection (GC)
+
+- What it does: walks all live roots (branch heads and tags), traverses commits and B‑tree nodes/blobs to compute the reachable set, and deletes unreferenced objects from the object store.
+- When to run: after heavy write/benchmark sessions to reclaim intermediate objects not referenced by any commit.
+- Roots: branch heads and tags. If you want to keep a specific commit that’s not on any branch, create a tag for it before running GC.
+- REPL command:
+
+  ```
+  repo gc
+  ```
+
+  Prints the number of objects and bytes reclaimed.
+
+### Staging & Reachable‑Only Flush
+
+- Puts and deletes are staged in memory; reads see staged data immediately.
+- On `commit()` GitDB traverses the new root and persists only the reachable nodes and value blobs, then atomically updates the branch ref. This reduces on‑disk churn and keeps sizes close to the snapshot’s true footprint.
 
 ### On-disk layout
 
@@ -222,16 +248,19 @@ Because nodes are immutable, a reader that grabbed a root hash before a write st
 
 ### Complexity
 
-| Operation             | Time             |
-| --------------------- | ---------------- |
-| `get(key)`            | O(log n)         |
-| `get(key, timestamp)` | O(log c + log n) |
-| `put(key, value)`     | O(B · log n)     |
-| `delete(key)`         | O(B · log n)     |
-| `scan(begin, end)`    | O(log n + k)     |
-| `diff(c1, c2)`        | O(m)             |
+| Operation             | Time              |
+| --------------------- | ----------------- |
+| `get(key)`            | O(log n)          |
+| `get(key, timestamp)` | O(log c + log n)  |
+| `put(key, value)`     | O(B · log n)      |
+| `delete(key)`         | O(B · log n)      |
+| `scan(begin, end)`    | O(log n + k)      |
+| `match(regex)`        | O(n) + regex cost |
+| `gc()`                | O(L + A)          |
+| `diff(c1, c2)`        | O(m)              |
 
 _n = total keys, c = commits, B = tree order, k = results in range, m = changed nodes._
+_L = reachable (live) objects, A = all stored objects._
 
 ## Tests
 
@@ -254,6 +283,7 @@ gitdb/
 │   ├── diff.hpp               # structural diff engine
 │   ├── merge.hpp              # three-way merge
 │   ├── repository.hpp         # public API facade
+│   ├── garbage_collector.hpp  # GC API (reachability sweep)
 │   ├── detail/sha256.hpp      # bundled SHA-256
 │   ├── storage/
 │   │   ├── backend.hpp        # abstract storage interface
@@ -261,6 +291,8 @@ gitdb/
 │   │   └── memory.hpp         # in-memory backend (testing)
 │   └── repl/                  # REPL command handlers
 ├── src/                       # implementations
+├── benchmarks/
+│   └── bench_compare.py       # Python benchmarks (plots and comparisons)
 ├── tests/                     # GoogleTest suite
 ├── examples/
 │   └── basic_usage.cpp
@@ -290,11 +322,50 @@ gitdb/
 | Repo   | init     | `repo init <path>`            | Create a new repository                         |
 | Repo   | open     | `repo open <path>`            | Open an existing repository                     |
 | Repo   | delete   | `repo delete <path>`          | Delete a repository directory                   |
+| Repo   | gc       | `repo gc`                     | Sweep unreferenced objects (garbage collector)  |
 | Diff   | diff     | `diff <from-hex> <to-hex>`    | Diff between two commits                        |
 | Diff   | refs     | `diff refs <from> <to>`       | Diff using branch/tag names (`~N` supported)    |
 | Merge  | merge    | `merge <branch> <msg>`        | Merge branch into HEAD                          |
 | Merge  | ours     | `merge ours <branch> <msg>`   | Merge, preferring ours on conflicts             |
 | Merge  | theirs   | `merge theirs <branch> <msg>` | Merge, preferring theirs on conflicts           |
+
+## Benchmarks
+
+The Python harness in `benchmarks/` measures put/get throughput, scan/match latencies, branch costs, and size growth. It can compare GitDB with PostgreSQL, SQLite, and Redis.
+
+- Dependencies:
+  - Required: Python 3.8+, sqlite3 (stdlib)
+  - Optional: `python-dotenv` (auto-loads `benchmarks/.env`), `psycopg2-binary` (PostgreSQL), `redis` (redis-py), `matplotlib` (plots)
+- Configure services in `benchmarks/.env` (examples):
+
+  ```
+  POSTGRES_DSN=host=127.0.0.1 dbname=bench user=postgres password=secret
+  REDIS_URL=redis://127.0.0.1:6379/15
+  GITDB_BENCH_N=10000
+  GITDB_BENCH_VAL_SIZE=32
+  BENCH_PERSIST=0
+  ```
+
+- Run:
+
+  ```
+  py benchmarks/bench_compare.py
+  ```
+
+- Output:
+  - Prints per‑DB times for put/get/scan/match and branch (single).
+  - Runs branch ×200 per DB to show branching scalability and prints “size (after x200) …”.
+  - Saves plots under `benchmarks/tmp/`:
+    - `bench_branch_size.png` — branch latency (1 vs ×200) and size before/after ×200
+    - `bench_throughput_latency.png` — put/get throughput and scan/match latencies
+
+Notes:
+
+- The harness clears state each run:
+  - GitDB: fresh repo under `benchmarks/tmp` unless `BENCH_PERSIST=1`
+  - PostgreSQL: drops all `kv%` tables
+  - SQLite: removes the db file
+  - Redis: deletes keys in both the base and branch prefixes
 
 ## License
 
