@@ -7,6 +7,8 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
+#include <regex>
 
 namespace gitdb {
 
@@ -39,6 +41,11 @@ public:
   /// last key".
   Iterator scan(std::string_view begin,
                 std::string_view end = "") const;
+
+  /// Regex match over all keys; returns matching keys with values in
+  /// lexicographic order. This traverses the tree and should be used
+  /// sparingly compared to prefix scans.
+  std::vector<std::pair<std::string, Bytes>> match(const std::regex& re) const;
 
   // ---- writes (return a new root hash) ---------------------------
 

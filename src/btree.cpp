@@ -3,6 +3,7 @@
 #include "gitdb/types.hpp"
 #include "gitdb/node.hpp"
 #include <algorithm>
+#include <regex>
 
 namespace gitdb {
 
@@ -56,6 +57,19 @@ bool BTree::contains(std::string_view key) const {
 
 Iterator BTree::scan(std::string_view begin, std::string_view end) const {
   return Iterator(backend_, root_, std::string(begin), std::string(end));
+}
+
+std::vector<std::pair<std::string, Bytes>> BTree::match(const std::regex& re) const {
+  std::vector<std::pair<std::string, Bytes>> out;
+  auto it = scan("", "");
+  while (it.valid()) {
+    const std::string& k = it.key();
+    if (std::regex_match(k, re)) {
+      out.emplace_back(k, it.value());
+    }
+    it.next();
+  }
+  return out;
 }
 
 Hash BTree::put(std::string_view key, ByteView value) {

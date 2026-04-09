@@ -33,14 +33,12 @@ bool handle_kv(Repository& repo, const std::string& cmd, std::istringstream& iss
     std::string pattern; if (!read_string(iss, pattern)) { std::cout << "usage: match <regex>\n"; return true; }
     try {
       std::regex re(pattern);
-      auto it = repo.scan("", "");
-      while (it.valid()) {
-        std::string k = it.key();
-        if (std::regex_match(k, re)) {
-          std::string s(it.value().begin(), it.value().end());
-          std::cout << quote_string(k) << " " << quote_string(s) << "\n";
-        }
-        it.next();
+      auto results = repo.match(re);
+      for (const auto& kv : results) {
+        const auto& k = kv.first;
+        const auto& v = kv.second;
+        std::string s(v.begin(), v.end());
+        std::cout << quote_string(k) << " " << quote_string(s) << "\n";
       }
     } catch (...) {
       std::cout << "invalid regex\n";

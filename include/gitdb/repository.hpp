@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <regex>
 
 namespace gitdb {
 
@@ -71,6 +72,10 @@ public:
   /// Range scan [begin, end) on the current working tree.
   Iterator scan(std::string_view begin,
                 std::string_view end = "") const;
+
+  /// Regex match over all keys; expensive vs. prefix scan. Returns matching
+  /// key/value pairs in lexicographic order.
+  std::vector<std::pair<std::string, Bytes>> match(const std::regex& re) const;
 
   // ---- KV writes (staged until commit) ---------------------------
 

@@ -94,6 +94,11 @@ Iterator Repository::scan(std::string_view begin, std::string_view end) const {
   return impl_->tree.scan(begin, end);
 }
 
+std::vector<std::pair<std::string, Bytes>> Repository::match(const std::regex& re) const {
+  std::shared_lock<std::shared_mutex> lk(impl_->mtx);
+  return impl_->tree.match(re);
+}
+
 void Repository::put(std::string_view key, ByteView value) {
   std::unique_lock<std::shared_mutex> lk(impl_->mtx);
   impl_->tree.put(key, value);
