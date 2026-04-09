@@ -54,6 +54,13 @@ public:
 
   /// Write the current HEAD.
   virtual void write_head(const std::string& branch_name) = 0;
+
+  /// Persist a specific set of objects (by hash) from any staging layer to
+  /// durable storage. Backends without staging can ignore this.
+  virtual void flush_allowlist(const std::vector<Hash>& allow) = 0;
+
+  /// List all object hashes stored.
+  virtual std::vector<Hash> list_objects() const = 0;
 };
 
 } // namespace gitdb

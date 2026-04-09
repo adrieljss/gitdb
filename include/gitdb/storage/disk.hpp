@@ -4,6 +4,8 @@
 
 #include <filesystem>
 #include <shared_mutex>
+#include <unordered_map>
+#include <string>
 
 namespace gitdb {
 
@@ -37,10 +39,13 @@ public:
 
   std::string read_head() const override;
   void        write_head(const std::string& branch_name) override;
+  void        flush_allowlist(const std::vector<Hash>& allow) override;
+  std::vector<Hash> list_objects() const override;
 
 private:
   std::filesystem::path root_;
   mutable std::shared_mutex    mu_; // single-writer/multi-reader
+  mutable std::unordered_map<std::string, Bytes> staging_; // in-memory staging of objects
 
   /// Resolve a hash to its on-disk path.
   std::filesystem::path object_path(const Hash& hash) const;
@@ -50,6 +55,9 @@ private:
 
   /// Ensure parent directories exist for a path.
   static void ensure_parent(const std::filesystem::path& p);
+
+  /// Flush staged objects to disk; caller must hold a unique lock.
+  void flush_staging_unlocked();
 };
 
 } // namespace gitdb

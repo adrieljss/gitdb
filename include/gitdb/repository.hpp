@@ -159,6 +159,10 @@ public:
   /// Resolve a tag to its commit hash.
   std::optional<Hash> resolve_tag(std::string_view name) const;
 
+  // ---- maintenance ----------------------------------------------
+
+  std::pair<size_t, size_t> gc();
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

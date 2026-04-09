@@ -63,4 +63,11 @@ void MemoryBackend::write_head(const std::string& branch_name) {
   head_ = branch_name;
 }
 
+std::vector<Hash> MemoryBackend::list_objects() const {
+  std::vector<Hash> out;
+  out.reserve(objects_.size());
+  for (const auto& kv : objects_) out.push_back(kv.first);
+  return out;
+}
+
 } // namespace gitdb

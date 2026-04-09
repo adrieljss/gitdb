@@ -28,6 +28,9 @@ public:
   std::string read_head() const override;
   void        write_head(const std::string& branch_name) override;
 
+  void        flush_allowlist(const std::vector<Hash>&) override {}
+  std::vector<Hash> list_objects() const override;
+
   /// Return the total number of objects stored (useful in tests).
   size_t object_count() const { return objects_.size(); }
 

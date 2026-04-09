@@ -138,7 +138,7 @@ int main() {
     if (cmd == "exit" || cmd == "quit") break;
     if (cmd == "help") { gitdb_repl::print_help(); continue; }
     if (cmd == "repo") {
-      std::string sub; if (!gitdb_repl::read_string(iss, sub)) { std::cout << "usage: repo <init|open|delete> <path>\n"; continue; }
+      std::string sub; if (!gitdb_repl::read_string(iss, sub)) { std::cout << "usage: repo <init|open|delete|gc> <path?>\n"; continue; }
       if (sub == "init") {
         std::string path; if (!gitdb_repl::read_string(iss, path)) { std::cout << "usage: repo init <path>\n"; continue; }
         if (reserved_repo_name(path)) { std::cout << "invalid repository name\n"; continue; }
@@ -166,6 +166,11 @@ int main() {
         std::filesystem::remove_all(p, ec);
         if (ec) { std::cout << "error\n"; continue; }
         std::cout << "ok\n";
+        continue;
+      }
+      if (sub == "gc") {
+        auto res = repo.gc();
+        std::cout << "ok " << res.first << " " << res.second << "\n";
         continue;
       }
       std::cout << "unknown repo subcommand\n"; continue;

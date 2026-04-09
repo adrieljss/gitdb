@@ -1,7 +1,7 @@
 #include "gitdb/storage/disk.hpp"
 #include "gitdb/types.hpp"
 #include <fstream>
-#include <random>
+#include <atomic>
 #include <mutex>
 
 namespace gitdb {
@@ -13,9 +13,8 @@ static void write_atomic(const std::filesystem::path& final_path, const Bytes& d
   std::filesystem::create_directories(dir);
   auto tmp = final_path;
   tmp += ".tmp";
-  std::random_device rd;
-  std::mt19937_64 gen(rd());
-  tmp += std::to_string(gen());
+  static std::atomic<uint64_t> ctr{0};
+  tmp += std::to_string(++ctr);
   {
     std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
     ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -42,15 +41,16 @@ DiskBackend::DiskBackend(const std::filesystem::path& root)
 Hash DiskBackend::put(const Bytes& data) {
   std::unique_lock lock(mu_);
   Hash h = sha256(data);
-  auto path = object_path(h);
-  if (std::filesystem::exists(path)) return h;
-  ensure_parent(path);
-  write_atomic(path, data);
+  auto hex = hex_str(h);
+  staging_[hex] = data;
   return h;
 }
 
 std::optional<Bytes> DiskBackend::get(const Hash& hash) const {
   std::shared_lock lock(mu_);
+  auto hex = hex_str(hash);
+  auto it = staging_.find(hex);
+  if (it != staging_.end()) return it->second;
   auto path = object_path(hash);
   if (!std::filesystem::exists(path)) return std::nullopt;
   std::ifstream ifs(path, std::ios::binary);
@@ -67,13 +67,19 @@ std::optional<Bytes> DiskBackend::get(const Hash& hash) const {
 
 bool DiskBackend::exists(const Hash& hash) const {
   std::shared_lock lock(mu_);
+  auto hex = hex_str(hash);
+  if (staging_.find(hex) != staging_.end()) return true;
   return std::filesystem::exists(object_path(hash));
 }
 
 bool DiskBackend::remove(const Hash& hash) {
   std::unique_lock lock(mu_);
+  auto hex = hex_str(hash);
+  bool removed = false;
+  if (staging_.erase(hex) > 0) removed = true;
   auto path = object_path(hash);
-  return std::filesystem::remove(path);
+  if (std::filesystem::exists(path) && std::filesystem::remove(path)) removed = true;
+  return removed;
 }
 
 std::optional<Hash> DiskBackend::read_ref(const std::string& name) const {
@@ -152,6 +158,54 @@ std::filesystem::path DiskBackend::ref_path(const std::string& name) const {
 void DiskBackend::ensure_parent(const std::filesystem::path& p) {
   auto parent = p.parent_path();
   if (!parent.empty()) std::filesystem::create_directories(parent);
+}
+
+void DiskBackend::flush_staging_unlocked() {
+  if (staging_.empty()) return;
+  for (const auto& [hex, data] : staging_) {
+    Hash h{};
+    auto hv = from_hex(hex);
+    if (!hv.has_value()) continue;
+    h = *hv;
+    auto path = object_path(h);
+    if (std::filesystem::exists(path)) continue;
+    ensure_parent(path);
+    write_atomic(path, data);
+  }
+  staging_.clear();
+}
+
+void DiskBackend::flush_allowlist(const std::vector<Hash>& allow) {
+  std::unique_lock lock(mu_);
+  if (staging_.empty()) return;
+  for (const auto& h : allow) {
+    std::string hex = hex_str(h);
+    auto it = staging_.find(hex);
+    if (it == staging_.end()) continue;
+    auto path = object_path(h);
+    if (!std::filesystem::exists(path)) {
+      ensure_parent(path);
+      write_atomic(path, it->second);
+    }
+  }
+  staging_.clear();
+}
+
+std::vector<Hash> DiskBackend::list_objects() const {
+  std::shared_lock lock(mu_);
+  std::vector<Hash> out;
+  auto objroot = root_ / "objects";
+  if (!std::filesystem::exists(objroot)) return out;
+  for (auto it = std::filesystem::recursive_directory_iterator(objroot);
+       it != std::filesystem::recursive_directory_iterator(); ++it) {
+    if (!it->is_regular_file()) continue;
+    auto name = it->path().filename().string();
+    if (name.size() != 64) continue;
+    auto hv = from_hex(name);
+    if (!hv.has_value()) continue;
+    out.push_back(*hv);
+  }
+  return out;
 }
 
 } // namespace gitdb

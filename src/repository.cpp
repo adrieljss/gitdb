@@ -8,6 +8,8 @@
 #include <cctype>
 #include <shared_mutex>
 #include <mutex>
+#include <unordered_set>
+#include "gitdb/garbage_collector.hpp"
 
 namespace gitdb {
 
@@ -133,6 +135,41 @@ std::expected<Hash, Error> Repository::commit(std::string_view message) {
   c.message = std::string(message);
   Bytes bytes = c.serialise();
   Hash h = impl_->backend->put(bytes);
+  auto collect_reachable = [&](const Hash& root)->std::vector<Hash> {
+    std::vector<Hash> out;
+    if (root == kNullHash) return out;
+    std::vector<Hash> stack;
+    stack.push_back(root);
+    std::unordered_set<std::string> seen;
+    while (!stack.empty()) {
+      Hash cur = stack.back();
+      stack.pop_back();
+      std::string hex = to_hex(cur);
+      if (seen.find(hex) != seen.end()) continue;
+      seen.insert(hex);
+      out.push_back(cur);
+      auto nb = impl_->backend->get(cur);
+      if (!nb.has_value()) continue;
+      Node n = Node::deserialise(*nb);
+      if (n.is_leaf) {
+        for (size_t i = 0; i < n.values.size(); ++i) {
+          if (i < n.large_value_flags.size() && n.large_value_flags[i]) {
+            Hash bh{};
+            if (n.values[i].size() >= kHashSize) {
+              std::copy(n.values[i].begin(), n.values[i].begin() + kHashSize, bh.begin());
+              out.push_back(bh);
+            }
+          }
+        }
+      } else {
+        for (const auto& ch : n.children) stack.push_back(ch);
+      }
+    }
+    return out;
+  };
+  auto allow = collect_reachable(c.root);
+  allow.push_back(h); // include commit object
+  impl_->backend->flush_allowlist(allow);
   impl_->branches.advance(impl_->branches.head(), h);
   return h;
 }
@@ -304,6 +341,11 @@ std::expected<void, Error> Repository::tag(std::string_view name) {
 
 std::optional<Hash> Repository::resolve_tag(std::string_view name) const {
   return impl_->backend->read_ref(std::string("tags/") + std::string(name));
+}
+
+std::pair<size_t, size_t> Repository::gc() {
+  std::unique_lock<std::shared_mutex> lk(impl_->mtx);
+  return garbage_collect(*impl_->backend);
 }
 
 } // namespace gitdb
